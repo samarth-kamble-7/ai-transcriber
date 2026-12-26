@@ -1,0 +1,5 @@
+[00:00] Speaker 1: Welcome back to the CSV Data Analyst tutorial. Today we're going to wire up a quick Streamlit dashboard using Pandas so you can upload a sales CSV and inspect revenue by product.
+[00:14] Speaker 1: First in your terminal run pip install streamlit pandas and then create a file called app dot py. Let me double check the column names in our sample file... yeah we have quantity and unit_price with an underscore.
+[00:29] Speaker 1: So in Pandas we load the upload with pd.read_csv(uploaded_file) and compute a new column:
+df["revenue"] = df["quantity"] * df["unit_price"]
+[00:42] Speaker 1: If any row has missing values you can drop them or fill zero, and then pass the summary table into st.dataframe. Wait—[inaudible]—let's also add a metric card for total revenue and run streamlit run app.py to preview it in the browser.
