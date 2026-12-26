@@ -7,6 +7,16 @@ from pathlib import Path
 
 import streamlit as st
 
+from document_builder import (
+    DocumentBuilderError,
+    DocumentStyle,
+    FormattedDocument,
+    FormattingProvider,
+    format_transcript,
+    get_format_model_name,
+)
+from exporters import render_docx, render_markdown, safe_filename
+
 MAX_TEXT_FILE_BYTES = 1 * 1024 * 1024  # 1 MB
 MAX_TRANSCRIPT_CHARS = 100_000
 
@@ -67,18 +77,56 @@ def init_session_state() -> None:
         "editable_transcript": "",
         "paste_draft": "",
         "last_txt_signature": None,
+        "document_style": DocumentStyle.CLEAN_TRANSCRIPT.value,
+        "generated_document": None,
+        "generated_markdown": "",
+        "generated_docx_bytes": b"",
+        "generated_snapshot": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
 
 
+def clear_generated_document() -> None:
+    """Clear previously generated document state when a new input is loaded."""
+    st.session_state["generated_document"] = None
+    st.session_state["generated_markdown"] = ""
+    st.session_state["generated_docx_bytes"] = b""
+    st.session_state["generated_snapshot"] = None
+
+
 def load_transcript_into_editor(text: str, source: str, source_label: str) -> None:
-    """Store validated transcript text into the shared editor session state."""
+    """Store validated transcript text into the shared editor and clear stale outputs."""
     st.session_state["original_transcript"] = text
     st.session_state["editable_transcript"] = text
     st.session_state["transcript_source"] = source
     st.session_state["transcript_source_label"] = source_label
+    clear_generated_document()
+
+
+def generate_document_into_state(
+    transcript: str,
+    style: DocumentStyle,
+    model: str | None = None,
+    provider: FormattingProvider | None = None,
+) -> FormattedDocument:
+    """Generate a validated document and cache its preview and export payloads in session state."""
+    validated_transcript = validate_transcript_text(transcript)
+    doc = format_transcript(
+        transcript=validated_transcript,
+        style=style,
+        model=model,
+        provider=provider,
+    )
+    markdown_text = render_markdown(doc)
+    docx_bytes = render_docx(doc)
+
+    st.session_state["generated_document"] = doc
+    st.session_state["generated_markdown"] = markdown_text
+    st.session_state["generated_docx_bytes"] = docx_bytes
+    st.session_state["generated_snapshot"] = (transcript, style.value)
+    return doc
 
 
 def _file_signature(filename: str, raw_bytes: bytes) -> tuple[str, int, str]:
@@ -86,18 +134,39 @@ def _file_signature(filename: str, raw_bytes: bytes) -> tuple[str, int, str]:
     return (filename, len(raw_bytes), digest)
 
 
+def _load_uploaded_txt(filename: str, raw_bytes: bytes, sig: tuple[str, int, str]) -> bool:
+    """Validate and load an uploaded .txt file into editor state."""
+    try:
+        decoded_text = validate_and_decode_txt(filename, raw_bytes)
+    except ValueError as err:
+        st.error(str(err))
+        return False
+
+    st.session_state["last_txt_signature"] = sig
+    load_transcript_into_editor(
+        decoded_text,
+        source="upload_txt",
+        source_label=f"Uploaded file: {filename}",
+    )
+    return True
+
+
 def render_sidebar() -> None:
-    """Render workspace limits and local-processing note in the sidebar."""
+    """Render workspace limits and formatting model details in the sidebar."""
     with st.sidebar:
         st.header("Supported Inputs & Limits")
         st.markdown(
             f"""
 - **Transcript upload:** UTF-8 `.txt` (including UTF-8 BOM), up to **{MAX_TEXT_FILE_BYTES // (1024 * 1024)} MB**
 - **Paste / editor text:** Up to **{MAX_TRANSCRIPT_CHARS:,} characters**
+- **Exports:** Markdown (`.md`), Word (`.docx`)
             """.strip()
         )
         st.divider()
-        st.caption("Text uploads and pasted transcripts stay local—no transcription API calls are made.")
+        st.caption(
+            f"Formatting model: `{get_format_model_name()}` (Google Gemini). "
+            "Text uploads and pastes do not call an API until you click Generate Document."
+        )
 
 
 def render_input_section() -> None:
@@ -126,29 +195,10 @@ def render_input_section() -> None:
             raw_bytes = uploaded_txt.getvalue()
             sig = _file_signature(uploaded_txt.name, raw_bytes)
             if st.session_state["last_txt_signature"] != sig:
-                try:
-                    decoded_text = validate_and_decode_txt(uploaded_txt.name, raw_bytes)
-                except ValueError as err:
-                    st.error(str(err))
-                else:
-                    st.session_state["last_txt_signature"] = sig
-                    load_transcript_into_editor(
-                        decoded_text,
-                        source="upload_txt",
-                        source_label=f"Uploaded file: {uploaded_txt.name}",
-                    )
+                if _load_uploaded_txt(uploaded_txt.name, raw_bytes, sig):
                     st.success(f"Loaded `{uploaded_txt.name}` into the transcript editor.")
             elif st.button("Reload original file into editor"):
-                try:
-                    decoded_text = validate_and_decode_txt(uploaded_txt.name, raw_bytes)
-                except ValueError as err:
-                    st.error(str(err))
-                else:
-                    load_transcript_into_editor(
-                        decoded_text,
-                        source="upload_txt",
-                        source_label=f"Uploaded file: {uploaded_txt.name}",
-                    )
+                if _load_uploaded_txt(uploaded_txt.name, raw_bytes, sig):
                     st.info("Restored the uploaded transcript in the editor.")
 
     else:
@@ -172,8 +222,8 @@ def render_input_section() -> None:
                 st.success("Loaded pasted text into the transcript editor.")
 
 
-def render_editor_and_preview() -> None:
-    """Render the shared editable transcript and live text preview."""
+def render_editor_section() -> None:
+    """Render the shared editable transcript and live text metrics."""
     st.subheader("2. Review & Edit Transcript")
 
     source_label = st.session_state.get("transcript_source_label")
@@ -185,7 +235,7 @@ def render_editor_and_preview() -> None:
     st.text_area(
         "Editable transcript",
         key="editable_transcript",
-        height=260,
+        height=240,
         placeholder="Loaded transcript text will appear here for review and editing...",
     )
 
@@ -193,21 +243,92 @@ def render_editor_and_preview() -> None:
     if not current_text.strip():
         return
 
-    char_count = len(current_text)
-    word_count = len(current_text.split())
-    line_count = len(current_text.splitlines())
-
     col1, col2, col3 = st.columns(3)
-    col1.metric("Characters", f"{char_count:,}")
-    col2.metric("Words", f"{word_count:,}")
-    col3.metric("Lines", f"{line_count:,}")
+    col1.metric("Characters", f"{len(current_text):,}")
+    col2.metric("Words", f"{len(current_text.split()):,}")
+    col3.metric("Lines", f"{len(current_text.splitlines()):,}")
 
-    with st.expander("Preview & Original Source Comparison", expanded=True):
-        tab_preview, tab_original = st.tabs(["Current Editor Preview", "Original Loaded Transcript"])
-        with tab_preview:
-            st.text(current_text)
-        with tab_original:
-            st.text(st.session_state["original_transcript"])
+
+def render_document_section() -> None:
+    """Render style selection, Generate Document trigger, preview, and downloads."""
+    st.subheader("3. Format & Export Document")
+
+    selected_style_value = st.radio(
+        "Document style",
+        options=[style.value for style in DocumentStyle],
+        horizontal=True,
+        key="document_style",
+        help=(
+            "Clean Transcript preserves wording, speakers, and timestamps. "
+            "Tutorial Notes builds structured sections, code blocks, and key takeaways."
+        ),
+    )
+    selected_style = DocumentStyle(selected_style_value)
+    format_model = get_format_model_name()
+
+    st.info(
+        f"Clicking **Generate Document** sends the current transcript text to Google Gemini "
+        f"(`{format_model}`) to produce your formatted document."
+    )
+
+    if st.button("Generate Document", type="primary"):
+        current_transcript = st.session_state["editable_transcript"]
+        try:
+            with st.spinner("Formatting document..."):
+                generate_document_into_state(
+                    transcript=current_transcript,
+                    style=selected_style,
+                    model=format_model,
+                )
+        except (ValueError, DocumentBuilderError) as err:
+            st.error(str(err))
+
+    generated_doc: FormattedDocument | None = st.session_state.get("generated_document")
+    if generated_doc is None:
+        return
+
+    current_snapshot = (st.session_state["editable_transcript"], selected_style.value)
+    is_stale = st.session_state.get("generated_snapshot") != current_snapshot
+
+    if is_stale:
+        st.warning(
+            "You edited the transcript or switched document styles after generating this document. "
+            "Click **Generate Document** to regenerate before downloading this revision."
+        )
+
+    md_filename = safe_filename(generated_doc.title, "md")
+    docx_filename = safe_filename(generated_doc.title, "docx")
+
+    dl_col1, dl_col2 = st.columns(2)
+    with dl_col1:
+        st.download_button(
+            label="Download Markdown (.md)",
+            data=st.session_state["generated_markdown"].encode("utf-8"),
+            file_name=md_filename,
+            mime="text/markdown",
+            disabled=is_stale,
+            use_container_width=True,
+        )
+    with dl_col2:
+        st.download_button(
+            label="Download Word (.docx)",
+            data=st.session_state["generated_docx_bytes"],
+            file_name=docx_filename,
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            disabled=is_stale,
+            use_container_width=True,
+        )
+
+    preview_col, original_col = st.columns([3, 2])
+    with preview_col:
+        st.markdown("### Document Preview")
+        with st.container(border=True):
+            st.markdown(st.session_state["generated_markdown"])
+    with original_col:
+        st.markdown("### Original Transcript")
+        with st.container(border=True):
+            original_text = st.session_state.get("original_transcript") or st.session_state["editable_transcript"]
+            st.text(original_text)
 
 
 def main() -> None:
@@ -225,7 +346,9 @@ def main() -> None:
     render_sidebar()
     render_input_section()
     st.divider()
-    render_editor_and_preview()
+    render_editor_section()
+    st.divider()
+    render_document_section()
 
 
 if __name__ == "__main__":
