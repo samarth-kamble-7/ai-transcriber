@@ -1,6 +1,6 @@
 # AI Transcriber & Document Studio
 
-A local Python + Streamlit app that turns recordings and raw transcripts into clean, downloadable documents (`.md`, `.docx`, and `.srt` captions for timed recordings).
+A local Python + Streamlit app that turns raw transcripts and notes into clean, downloadable documents (`.md` and `.docx`).
 
 ## Setup (macOS / Apple Silicon)
 
@@ -13,13 +13,12 @@ A local Python + Streamlit app that turns recordings and raw transcripts into cl
    ```bash
    uv pip install -r requirements.txt
    ```
-3. Copy the environment template and add your Gemini API key for document formatting (required starting in Checkpoint 02):
+3. Copy the environment template and add your Gemini API key:
    ```bash
    cp .env.example .env
    ```
-   Set `GEMINI_API_KEY` inside `.env`. Optional model overrides:
+   Set `GEMINI_API_KEY` inside `.env`. Optional model override:
    - `GEMINI_FORMAT_MODEL` (default: `gemini-3.5-flash-lite`)
-   - `GEMINI_TRANSCRIBE_MODEL` (default: `gemini-3.5-flash-lite`, used in Checkpoint 03)
 4. Launch the Streamlit app:
    ```bash
    streamlit run app.py
@@ -31,7 +30,6 @@ A local Python + Streamlit app that turns recordings and raw transcripts into cl
 | --- | --- | --- |
 | Transcript upload | `.txt` (UTF-8, including UTF-8 BOM) | Max **1 MB**; goes straight to the editor with no API call |
 | Paste transcript | Plain text | Max **100,000 characters**; goes straight to the editor with no API call |
-| Audio recording *(Checkpoint 03)* | `.wav`, `.mp3` (plus `.mp4` after verification) | Short 30–60s clips recommended for demos (20 MB inline limit via Gemini API) |
 | Document exports | Markdown (`.md`), Word (`.docx`) | Generated from one validated `FormattedDocument` structure; safe Unicode filenames derived from title |
 
 ## Document Styles
@@ -46,10 +44,11 @@ A local Python + Streamlit app that turns recordings and raw transcripts into cl
 ## Running Tests
 
 ```bash
-pytest
+pytest -v
 ```
 
 ## Tutorial Checkpoints
 
 - [Checkpoint 01 — Text input and preview](docs/tutorial/checkpoint_01.md)
 - [Checkpoint 02 — Format a transcript and export it](docs/tutorial/checkpoint_02.md)
+- [Checkpoint 04 — Rehearse the complete tutorial](docs/tutorial/checkpoint_04.md)

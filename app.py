@@ -341,7 +341,7 @@ def main() -> None:
     init_session_state()
 
     st.title("AI Transcriber & Document Studio")
-    st.caption("Turn recordings and raw transcripts into clean, downloadable documents.")
+    st.caption("Turn raw transcripts and notes into clean, downloadable documents.")
 
     render_sidebar()
     render_input_section()
